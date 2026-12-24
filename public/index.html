@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="zh">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#121a20" />
+    <title>Terrain Preview</title>
+    <link rel="icon" href="/mark.svg" />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="importmap">
+      { "imports": { "three": "/vendor/three.module.js" } }
+    </script>
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <button class="icon" id="sidebar" title="侧栏" data-title="Sidebar"><i data-icon="panel"></i></button>
+        <img src="/mark.svg" width="31" height="31" alt="" />
+        Terrain Preview
+      </div>
+      <nav id="modes" class="seg">
+        <button data-mode="orbit">
+          <i data-icon="cube"></i>
+          <span data-en="Perspective">透视</span>
+        </button>
+        <button data-mode="map">
+          <i data-icon="map"></i>
+          <span data-en="Map">俯视</span>
+        </button>
+      </nav>
+      <div class="actions">
+        <button id="open">
+          <i data-icon="folder"></i>
+          <span data-en="Open">打开</span>
+        </button>
+        <button id="export" popovertarget="saveMenu">
+          <i data-icon="save"></i>
+          <span data-en="Export">导出</span>
+          <i data-icon="down"></i>
+        </button>
+        <div class="pop" id="saveMenu" popover>
+          <button id="saveScene">
+            <span data-en="Scene">场景</span>
+            <small>TPS</small>
+          </button>
+          <button id="saveGrid">
+            <span data-en="Snapshot">地形快照</span>
+            <small>TPV</small>
+          </button>
+          <button id="savePreset">
+            <span data-en="Preset">预设</span>
+            <small>JSON</small>
+          </button>
+          <button id="image">
+            <span data-en="Image">当前视图</span>
+            <small>PNG</small>
+          </button>
+        </div>
+        <button id="lang" class="icon">EN</button>
+        <button id="help" class="icon" title="快捷键" data-title="Controls"><i data-icon="help"></i></button>
+      </div>
+    </header>
+    <div class="body">
+      <aside>
+        <section>
+          <h2>
+            <i data-icon="stack"></i>
+            <span data-en="Terrain">地形</span>
+            <small id="state"></small>
+          </h2>
+          <select id="example" aria-label="Terrain"></select>
+          <div id="meta"></div>
+          <details id="sampling" hidden>
+            <summary>
+              <i data-icon="target"></i>
+              <span data-en="Sample FTF">采样 FTF</span>
+              <i data-icon="down"></i>
+            </summary>
+            <form id="request">
+              <div class="inputrow">
+                <select id="preset" aria-label="Preset"></select>
+                <button
+                  type="button"
+                  id="editPreset"
+                  class="icon"
+                  data-title="Edit current terrain JSON"
+                  title="编辑当前地形的预设"
+                >
+                  <i data-icon="edit"></i>
+                </button>
+                <button
+                  type="button"
+                  id="importPreset"
+                  class="icon"
+                  data-title="Open preset JSON"
+                  title="导入预设 JSON"
+                >
+                  <i data-icon="folder"></i>
+                </button>
+              </div>
+              <label>
+                <span data-en="Seed">种子</span>
+                <input id="seed" type="text" inputmode="numeric" value="42" required />
+              </label>
+              <div class="inputrow">
+                <label>
+                  X
+                  <input id="cx" type="number" min="-29900000" max="29900000" value="0" required />
+                </label>
+                <label>
+                  Z
+                  <input id="cz" type="number" min="-29900000" max="29900000" value="0" required />
+                </label>
+              </div>
+              <div class="inputrow">
+                <label>
+                  <span data-en="Resolution">分辨率</span>
+                  <select id="size"></select>
+                </label>
+                <label>
+                  <span data-en="Grid step">间距</span>
+                  <input id="spacing" type="number" min="1" max="256" value="8" required />
+                </label>
+              </div>
+              <button class="action" id="generate" type="submit"></button>
+            </form>
+          </details>
+        </section>
+        <section>
+          <h2>
+            <i data-icon="layers"></i>
+            <span data-en="Display">显示</span>
+          </h2>
+          <select id="layer" aria-label="Layer"></select>
+          <div class="seg" id="mesh">
+            <button data-shape="smooth">
+              <i data-icon="wave"></i>
+              <span data-en="Surface">连续曲面</span>
+            </button>
+            <button data-shape="blocks">
+              <i data-icon="steps"></i>
+              <span data-en="Columns">方块柱面</span>
+            </button>
+          </div>
+          <div id="geometry"></div>
+          <div id="overlays"></div>
+        </section>
+        <section>
+          <h2>
+            <i data-icon="sun"></i>
+            <span data-en="Light &amp; snow">光照与积雪</span>
+          </h2>
+          <div id="lighting"></div>
+          <div id="toggles"></div>
+        </section>
+        <div class="spacer"></div>
+        <div id="version"></div>
+      </aside>
+      <main id="viewport">
+        <canvas id="scene" tabindex="0" aria-label="3D terrain"></canvas>
+        <div class="viewport-actions">
+          <button id="compare">
+            <i data-icon="split"></i>
+            <span id="compareName"></span>
+          </button>
+          <button class="icon" id="reset" title="重置视角 · R" data-title="Reset camera · R">
+            <i data-icon="reset"></i>
+          </button>
+          <button class="icon" id="screen" title="全屏" data-title="Fullscreen">
+            <i data-icon="full"></i>
+          </button>
+        </div>
+        <button id="compass" title="朝北" data-title="Face north">
+          <span>N</span>
+          <b></b>
+        </button>
+        <div id="divider" hidden>
+          <span>A</span>
+          <b>‹ ›</b>
+          <span>B</span>
+        </div>
+        <div id="legend"></div>
+        <div id="hint"></div>
+        <div id="info" hidden></div>
+        <div id="busy" hidden>
+          <div></div>
+          <span></span>
+        </div>
+        <div id="toast" role="status" hidden></div>
+      </main>
+    </div>
+    <footer>
+      <div id="position"></div>
+      <div id="stats"></div>
+    </footer>
+    <dialog id="editor">
+      <h2>
+        <span data-en="Preset JSON">预设 JSON</span>
+        <button class="icon" id="closeEditor"><i data-icon="close"></i></button>
+      </h2>
+      <textarea spellcheck="false" id="json" aria-label="Preset JSON"></textarea>
+      <div class="inputrow">
+        <small id="jsonError"></small>
+        <button class="action" id="applyPreset" data-en="Apply and sample">应用并采样</button>
+      </div>
+    </dialog>
+    <dialog id="shortcuts">
+      <h2>
+        <span data-en="Navigation">视图操作</span>
+        <button class="icon" id="dismiss"><i data-icon="close"></i></button>
+      </h2>
+      <div id="bindings"></div>
+    </dialog>
+    <input type="file" id="file" accept=".tpv,.tps,.json" hidden />
+  </body>
+</html>

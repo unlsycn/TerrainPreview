@@ -1,0 +1,14 @@
+{
+  "name": "terrain-preview",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "build": "node node_modules/typescript/bin/tsc && node scripts/assets.mjs",
+    "start": "node server/main.mjs",
+    "test": "npm run build && node --test test/*.test.mjs"
+  },
+  "dependencies": { "three": "0.180.0" },
+  "devDependencies": { "@types/three": "0.180.0", "typescript": "5.9.3" }
+}
