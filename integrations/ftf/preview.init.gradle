@@ -1,0 +1,26 @@
+// Applied only by the external launcher. No changes to Loom or published configurations.
+gradle.projectsEvaluated {
+    def common = gradle.rootProject.project(':common')
+    def preview = common.sourceSets.findByName('preview')
+    if (preview == null) {
+        def bridge = common.file(common.property('terrainHost'))
+        def contract = common.file(common.property('terrainContract'))
+        preview = common.sourceSets.create('preview') {
+            java.setSrcDirs([contract, new File(bridge, 'provider')])
+            resources.setSrcDirs([new File(bridge, 'resources')])
+            compileClasspath += common.sourceSets.main.output + common.sourceSets.main.compileClasspath
+            runtimeClasspath += common.sourceSets.main.runtimeClasspath
+        }
+    }
+    def artifact = common.file(common.property('terrainAdapter'))
+    common.tasks.register('runTerrainPreviewWorker', JavaExec) {
+        dependsOn preview.classesTaskName
+        classpath = preview.runtimeClasspath + common.files(artifact)
+        mainClass = 'terrain.adapter.Worker'
+        workingDir = common.layout.buildDirectory.dir('terrain-preview').get().asFile
+        doFirst { workingDir.mkdirs() }
+        systemProperty 'java.awt.headless', 'true'
+        maxHeapSize = '1536m'
+        jvmArgs '-XX:ActiveProcessorCount=4'
+    }
+}

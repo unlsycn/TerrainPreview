@@ -1,0 +1,7 @@
+/build/
+/result
+/result-*
+/node_modules/
+/.direnv/
+.env
+*.log
