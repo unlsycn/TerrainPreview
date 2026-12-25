@@ -29,3 +29,7 @@ nix run . -- --ftf ../FreeTerraForged
 ```
 
 With Node.js and JDK 21, use `npm start -- --ftf ../FreeTerraForged` instead.
+
+Under **Sample FTF**, choose a width and grid step, then select **Generate terrain**. Double-click to refine a spot. Zoom out or pan beyond the current area to load more terrain. **Lock sampling** pauses new requests.
+
+**Compare** and **Export → Snapshot** use the grid at the camera focus. **Export → Scene** saves the camera and cached grids for offline viewing.
