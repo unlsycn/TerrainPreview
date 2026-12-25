@@ -1,5 +1,6 @@
 import { View, flight, type Mode } from './view.js';
 import { decode, worldAt, slope, type RequestSpec, type Tile } from './tile.js';
+import { autoStep, splitRequest, resolution, regionFor, Quadtree, Refinements, request } from './lod.js';
 import { icons } from './icons.js';
 import { pack, unpack } from './scene.js';
 
@@ -94,6 +95,22 @@ let current = '',
 let status = 'offline',
   localError = '',
   pending = false;
+let refining = false;
+let locked = false;
+let hostVersion = '';
+let revision = 0;
+function cancelRequests() {
+  revision++;
+  refinements.clear();
+  view.cancelNavigation();
+}
+function setLock(value: boolean) {
+  locked = value;
+  if (value) cancelRequests();
+  el('lock').setAttribute('aria-pressed', String(value));
+  view.invalidate();
+}
+el('lock').onclick = () => setLock(!locked);
 const typeNames: Record<string, Label> = {
   offline: ['离线', 'Offline'],
   starting: ['连接中', 'Connecting'],
@@ -108,7 +125,7 @@ function bindings(): [string, string, string][] {
     ['平移', 'Pan', tr('中键 / Shift + 左键', 'Middle / Shift + left')],
     ['缩放', 'Zoom', tr('滚轮', 'Wheel')],
     ['调节飞行速度', 'Flight speed', tr('右键 + 滚轮', 'Right + wheel')],
-    ['聚焦选点', 'Focus', tr('双击', 'Double click')],
+    ['聚焦与细化', 'Focus and refine', tr('双击', 'Double click')],
     ['前后左右', 'Move', 'W A S D'],
     ['升降', 'Rise / descend', 'E / Q'],
     ['加速', 'Boost', 'Shift'],
@@ -135,6 +152,7 @@ function translate() {
       return row;
     })
   );
+  if (view.tile) precisionChoices();
   controls();
   refresh();
 }
@@ -228,6 +246,25 @@ function cameraInfo() {
   for (const b of buttons('modes')) b.setAttribute('aria-pressed', String(view.mode === b.dataset.mode));
   const yaw = view.mode === 'map' ? 0 : view.yaw;
   el('compass').style.transform = 'rotate(' + yaw + 'rad)';
+  const tile = view.focused;
+  if (tile)
+    el('meta').title =
+      tile.spacing === 1
+        ? tr('过滤后区块', 'Filtered chunks')
+        : tile.rivers
+          ? 'PreviewGrid'
+          : tr('大范围采样 · 省略河流', 'Macro grid · rivers omitted');
+  const live = status === 'ready' && !view.pinned && !locked;
+  el('lod').hidden = !refining && (!tile || !live);
+  if (tile) {
+    const detail =
+      tile.spacing === 1 ? tr('单格精度', 'Full detail') : tr('双击细化', 'Double-click to refine');
+    el('lod').textContent =
+      tile.spacing +
+      tr(' 格 / 点', ' blk / sample') +
+      '　·　' +
+      (refining ? tr('采样中…', 'Sampling…') : detail);
+  } else if (refining) el('lod').textContent = tr('采样中…', 'Sampling…');
   el('hint').textContent =
     view.mode === 'map'
       ? tr('拖动平移　滚轮缩放', 'Drag to pan   Scroll to zoom')
@@ -238,13 +275,17 @@ function serverInfo() {
   el('state').textContent = label(typeNames[status]);
   el('state').dataset.state = status;
   el('state').title = localError;
-  el<HTMLButtonElement>('generate').disabled = pending || status !== 'ready';
+  const disabled = pending || status !== 'ready' || refining;
+  el<HTMLButtonElement>('generate').disabled = disabled;
+  el('lock').hidden = status === 'offline' || !!view.pinned;
+  view.invalidate();
+  el<HTMLButtonElement>('applyPreset').disabled = disabled;
   el('generate').textContent =
     status === 'starting'
       ? tr('启动中…', 'Starting…')
       : status === 'sampling'
         ? tr('采样中…', 'Sampling…')
-        : tr('生成预览', 'Generate preview');
+        : tr('生成地形', 'Generate terrain');
 }
 function refresh() {
   const t = view.tile;
@@ -267,19 +308,15 @@ function refresh() {
   serverInfo();
   cameraInfo();
   if (!t) return;
+  const grid = view.tree!.initial;
   el('meta').replaceChildren(
     ...entries([
       [tr('种子', 'Seed'), t.seed],
-      [tr('中心 X / Z', 'Center X / Z'), t.x + ' / ' + t.z],
-      [tr('网格', 'Grid'), t.size + '²　·　' + t.spacing + tr(' 格', ' blk')],
+      [tr('中心 X / Z', 'Center X / Z'), grid.x + ' / ' + grid.z],
+      [tr('网格', 'Grid'), grid.size + '²　·　' + grid.spacing + tr(' 格', ' blk')],
     ])
   );
-  el('meta').title =
-    t.spacing === 1
-      ? tr('过滤后区块', 'Filtered chunks')
-      : t.rivers
-        ? 'PreviewGrid'
-        : tr('大范围采样 · 省略河流', 'Macro grid · rivers omitted');
+
   el('version').textContent = 'FTF　' + t.version;
   const style = view.style;
   const codes = [
@@ -317,25 +354,27 @@ function refresh() {
   } else legend.textContent = select('layer').selectedOptions[0].textContent;
   view.invalidate();
 }
-function show(tile: Tile, keep: boolean) {
-  const prev = view.tile;
+function show(tile: Tile, keep: boolean, tree?: Quadtree) {
+  cancelRequests();
+  if (hostVersion && tile.version !== hostVersion && !locked) {
+    setLock(true);
+    notify(tr('FTF 版本不同，已锁定采样', 'Different FTF revision · sampling locked'));
+  }
+  const prev = view.tree?.initial;
+  const next = tree?.initial ?? tile;
   const same =
-    prev && prev.x === tile.x && prev.z === tile.z && prev.spacing * prev.size === tile.spacing * tile.size;
-  if (view.pinned && !same) {
+    prev && prev.x === next.x && prev.z === next.z && prev.spacing * prev.size === next.spacing * next.size;
+  if (view.pinned && (!same || tree?.split)) {
     view.pin();
     notify(tr('范围改变，已结束对比', 'Extent changed · comparison ended'));
   }
   if (!keep || !same) view.setStyle({ snow: Math.round(Math.max(tile.sea + 70, tile.high * 0.72)) });
-  view.setTile(tile, keep && !!same);
+  const pose = keep && same ? view.localPose(tile) : undefined;
+  view.setTile(tile, !!pose, tree);
+  if (pose) view.restore(pose);
   el('info').hidden = true;
   if (tile.preset === 'custom') custom = tile.config;
-  input('seed').value = tile.seed;
-  input('cx').value = String(tile.x);
-  input('cz').value = String(tile.z);
-  input('spacing').value = String(tile.spacing);
-  if (!Array.from(select('size').options).some((o) => +o.value === tile.size))
-    select('size').add(new Option(String(tile.size)));
-  select('size').value = String(tile.size);
+  setRegion(tile, tree);
   refresh();
   select('preset').value = tile.preset;
   controls();
@@ -386,10 +425,12 @@ async function loadFile(f: File) {
   }
   if (f.name.endsWith('.tps')) {
     const scene = await unpack(f);
+    const tree = Quadtree.restore(scene.tile, scene.extra, scene.mosaic);
     view.pin();
+    setLock(scene.locked ?? false);
     current = '@scene';
     fileName = f.name;
-    show(scene.tile, false);
+    show(scene.tile, false, tree);
     view.pin(scene.pinned);
     view.split = scene.split;
     view.setStyle(scene.style);
@@ -406,6 +447,8 @@ async function loadFile(f: File) {
 
 async function poll() {
   const s = await (await fetch('/api/status')).json();
+  if (!hostVersion && s.version && view.tile && s.version !== view.tile.version) setLock(true);
+  hostVersion = s.version ?? '';
   status = s.state;
   localError = s.error ?? '';
   serverInfo();
@@ -435,11 +478,29 @@ document.ondrop = (e) => {
   if (f) load(f);
 };
 select('example').onchange = () => busy(tr('正在载入', 'Loading'), () => example(select('example').value));
-choices(
-  'size',
-  [64, 128, 192, 256, 384, 512].map((v) => [String(v), v + ' × ' + v]),
-  '256'
-);
+const ranges = [128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072];
+function precisionChoices(selected = select('spacing').value) {
+  const width = Number(select('extent').value);
+  const opts: [string, string][] = [['auto', tr('自动', 'Auto') + ' · ' + autoStep(width)]];
+  for (let step = 1; step <= 256; step++)
+    if (resolution(width, step)) opts.push([String(step), step + tr(' 格', ' blk')]);
+  choices('spacing', opts, selected);
+}
+function setRegion(source: Tile, tree?: Quadtree) {
+  const tile = tree?.initial ?? source;
+  input('seed').value = source.seed;
+  input('cx').value = String(tile.x);
+  input('cz').value = String(tile.z);
+  const width = tile.size * tile.spacing;
+  const sizes = Array.from(new Set([...ranges, width])).sort((a, b) => a - b);
+  choices(
+    'extent',
+    sizes.map((n) => [String(n), n.toLocaleString('en-US')]),
+    String(width)
+  );
+  precisionChoices(autoStep(width) === tile.spacing ? 'auto' : String(tile.spacing));
+}
+select('extent').onchange = () => precisionChoices('auto');
 const editor = el<HTMLDialogElement>('editor');
 el('editPreset').onclick = () => {
   const p = select('preset').value === 'custom' ? custom : view.tile!.config;
@@ -457,31 +518,74 @@ el('applyPreset').onclick = () => {
     el('jsonError').textContent = (e as Error).message;
   }
 };
-el('request').onsubmit = (e) => {
+async function sample(spec: RequestSpec) {
+  const response = await fetch('/api/grid', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(spec),
+  });
+  if (!response.ok) throw Error(await response.text());
+  return decode(await response.blob());
+}
+
+const refinements = new Refinements(async (target) => {
+  const tree = view.tree!;
+  const generation = revision;
+  const root = tree.root.tile;
+  try {
+    const tile = await sample(request(regionFor(target), { seed: root.seed, preset: root.config }));
+    if (view.tree !== tree || generation !== revision) return;
+    tree.insert(target, tile);
+    view.refined();
+    el('info').hidden = true;
+  } catch (error) {
+    if (view.tree === tree && generation === revision) notify((error as Error).message.slice(0, 220));
+  }
+});
+view.onRefine = async (target) => {
+  if (pending || locked || view.pinned || status !== 'ready') return;
+  const job = refinements.enqueue(target);
+  if (!job) return;
+  refining = true;
+  serverInfo();
+  view.invalidate();
+  try {
+    await job;
+  } finally {
+    refining = false;
+    view.invalidate();
+    await poll().catch(() => serverInfo());
+  }
+};
+el<HTMLFormElement>('request').onsubmit = (e) => {
   e.preventDefault();
+  if (refining || status !== 'ready') return;
+  const width = Number(select('extent').value);
+  const spacing = select('spacing').value === 'auto' ? autoStep(width) : Number(select('spacing').value);
   const preset = select('preset').value;
   const spec: RequestSpec = {
     preset: preset === 'custom' ? custom! : preset,
     x: input('cx').valueAsNumber,
     z: input('cz').valueAsNumber,
     seed: input('seed').value.trim(),
-    size: Number(select('size').value),
-    spacing: input('spacing').valueAsNumber,
+    size: width / spacing,
+    spacing,
   };
   busy(tr('正在采样 FTF', 'Sampling FTF'), async () => {
     status = 'sampling';
     serverInfo();
     try {
-      const r = await fetch('/api/grid', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(spec),
-      });
-      if (!r.ok) throw Error(await r.text());
-      const tile = await decode(await r.blob());
+      const [first, ...rest] = splitRequest(spec);
+      const tile = await sample(first);
+      const tree = new Quadtree(tile, 24, rest.length > 0);
+      for (const part of rest) {
+        const region = { x: part.x, z: part.z, spacing: part.spacing, width: part.size * part.spacing };
+        tree.insert({ region, level: 0 }, await sample(part));
+      }
       current = '@live';
       fileName = 'FTF · ' + (presets[preset] ? label(presets[preset]) : tr('自定义', 'Custom'));
-      show(tile, true);
+      show(tile, true, tree);
+      canvas.focus();
     } finally {
       await poll();
     }
@@ -520,15 +624,20 @@ select('layer').onchange = () => {
 el('compare').onclick = async () => {
   if (view.pinned) {
     view.pin();
+    if (view.tile) setRegion(view.tile, view.tree);
     refresh();
     controls();
     return;
   }
   if (!view.tile || pending) return;
-  view.pin(view.tile);
+  cancelRequests();
+  const original = view.tile;
+  const focused = view.pinFocus();
+  if (!focused) return;
+  setRegion(focused);
   view.split = 0.5;
   refresh();
-  const other = examples.find((item) => item.id === current)?.compare;
+  const other = focused === original && examples.find((item) => item.id === current)?.compare;
   if (other) {
     await busy(tr('载入对比', 'Comparing'), () => example(other));
   } else
@@ -547,12 +656,23 @@ divider.onpointermove = (e) => {
 for (const b of buttons('saveMenu')) {
   b.onclick = () => {
     el('saveMenu').hidePopover();
-    const t = view.tile;
+    const t = view.focused ?? view.tile;
+    if (b.id === 'saveGrid' && !view.focused)
+      return notify(tr('请先聚焦地形', 'Focus on a terrain tile first'));
     if (!t) return;
     const name = 'terrain-' + t.seed + '-' + t.x + '-' + t.z;
     if (b.id === 'saveScene')
       download(
-        pack({ tile: t, pinned: view.pinned, view: view.pose(), style: view.style, split: view.split }),
+        pack({
+          tile: view.tile!,
+          pinned: view.pinned,
+          view: view.pose(),
+          style: view.style,
+          split: view.split,
+          extra: view.tree?.save(),
+          locked,
+          mosaic: view.tree?.split,
+        }),
         name + '.tps'
       );
     if (b.id === 'saveGrid') download(t.bytes, name + '.tpv');
@@ -563,7 +683,8 @@ for (const b of buttons('saveMenu')) {
 }
 function where(t: Tile, i: number) {
   const { x, z } = worldAt(t, i);
-  return 'X ' + x + '　Y ' + fmt(t.fields.elevation[i]) + '　Z ' + z + '　·　' + fmt(slope(t, i)) + '°';
+  const step = '　·　' + t.spacing + tr(' 格', ' blk');
+  return 'X ' + x + '　Y ' + fmt(t.fields.elevation[i]) + '　Z ' + z + '　·　' + fmt(slope(t, i)) + '°' + step;
 }
 view.onChange = cameraInfo;
 view.onInspect = (tile, i) => {

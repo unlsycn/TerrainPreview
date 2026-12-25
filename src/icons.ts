@@ -1,4 +1,5 @@
 const paths: Record<string, string> = {
+  lock: 'M5 10H19V21H5ZM8 10V7A4 4 0 0 1 16 7V10M12 14V17',
   edit: 'M4 16 16 4 20 8 8 20 4 20ZM14 6 18 10',
   panel: 'M4 4H20V20H4ZM10 4V20',
   cube: 'M12 2 21 7V17L12 22 3 17V7ZM3 7 12 12 21 7M12 12V22',

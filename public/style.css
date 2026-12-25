@@ -320,6 +320,25 @@ form label select {
   font-family: var(--mono);
   color: var(--fg);
 }
+#lock[aria-pressed='true'] {
+  border-color: var(--accent);
+}
+@media (max-width: 900px) {
+  #lock span {
+    display: none;
+  }
+}
+#lod {
+  position: absolute;
+  top: 64px;
+  left: 20px;
+  padding: 6px 10px;
+  font: 12px var(--mono);
+  border-radius: 6px;
+  color: var(--accent);
+  background: #111a20df;
+  pointer-events: none;
+}
 button.action {
   background: var(--accent);
   color: #0c2823;

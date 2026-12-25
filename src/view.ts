@@ -1,5 +1,6 @@
 import * as T from 'three';
 import { Terrain } from './terrain.js';
+import { Quadtree, makePatch, joinEdges, type Patch, type Quad, type Target } from './lod.js';
 import { defaults, type Style } from './style.js';
 import type { Tile } from './tile.js';
 
@@ -14,14 +15,22 @@ export interface Pose {
   fov: number;
   distance: number;
   focus: [number, number, number];
+  fitWidth?: number;
 }
 
 export class View {
   private renderer: T.WebGLRenderer;
   private camera = new T.PerspectiveCamera();
   private top = new T.OrthographicCamera();
-  private main?: Terrain;
   private old?: Terrain;
+  tree?: Quadtree;
+  private patches = new Map<Quad, Terrain>();
+  private visibleLevel = NaN;
+  private activeLayer = 0;
+  private navigationTimer = 0;
+  private suspended?: { tree: Quadtree; origin: Tile; fitWidth: number };
+  private fitWidth = 1;
+  onRefine: (target: Target) => void = () => {};
   private target = new T.Vector3();
   private ray = new T.Raycaster();
   private pointer?: T.Vector2;
@@ -61,7 +70,7 @@ export class View {
   }
 
   get tile() {
-    return this.main?.tile;
+    return this.tree?.root.tile;
   }
   get pinned() {
     return this.old?.tile;
@@ -80,30 +89,123 @@ export class View {
     );
   }
   get span() {
-    return this.main ? this.main.tile.spacing * this.main.tile.size : 1;
+    return this.tree?.span ?? 1;
   }
   get projection() {
     return this.mode === 'map' ? this.top : this.camera;
   }
+  get center() {
+    return { x: (this.tile?.x ?? 0) + this.target.x, z: (this.tile?.z ?? 0) + this.target.z };
+  }
+  get focused() {
+    const { x, z } = this.center;
+    return this.tree?.at(x, z, this.level)?.tile;
+  }
+  private get level() {
+    if (!this.tree || this.pinned) return 0;
+    const width = this.distance * Math.tan((this.fov * Math.PI) / 360);
+    return this.tree.level((this.tree.root.width * width) / this.fitWidth);
+  }
+  private navigated() {
+    clearTimeout(this.navigationTimer);
+    this.navigationTimer = window.setTimeout(() => {
+      if (!this.tree || this.pinned) return;
+      const { x, z } = this.center;
+      const missing = this.tree.missing(x, z, this.level);
+      if (missing) this.onRefine(missing);
+    }, 450);
+  }
+  cancelNavigation() {
+    clearTimeout(this.navigationTimer);
+  }
 
-  setTile(tile: Tile, keep = false) {
-    this.pointer = undefined;
-    this.onInspect(null, 0);
-    this.main?.dispose();
-    this.main = new Terrain(tile);
-    this.main.style(this.style, this.pinned);
-    if (!keep) this.home();
-    else {
-      this.fitted = false;
-      this.invalidate();
+  // A snapshot uses its own center as the local coordinate origin.
+  localPose(tile: Tile) {
+    const pose = this.pose();
+    if (tile !== this.tile) delete pose.fitWidth;
+    pose.focus[0] += this.tile!.x - tile.x;
+    pose.focus[2] += this.tile!.z - tile.z;
+    return pose;
+  }
+
+  private syncPatches() {
+    const tree = this.tree;
+    if (!tree) return;
+    const { x, z } = this.center;
+    const level = this.level;
+    const layer = tree.layer(x, z, level);
+    if (this.visibleLevel === level && this.activeLayer === layer) return;
+    const selected = tree.visible(level, layer);
+    if (!selected.size) return;
+    this.visibleLevel = level;
+    this.activeLayer = layer;
+    for (const [node, mesh] of this.patches) {
+      if (!selected.has(node)) {
+        mesh.dispose();
+        this.patches.delete(node);
+      }
+    }
+    const edges = new Map<string, { patch: Patch; index: number }>();
+    for (const [node, mask] of selected) {
+      let mesh = this.patches.get(node);
+      if (!mesh) {
+        const parent = node.parent && this.patches.get(node.parent);
+        const patch = makePatch(node, tree.root.tile, parent?.patch);
+        if (!node.parent) joinEdges(patch, edges);
+        mesh = new Terrain(node.tile, patch, tree.root.tile, !node.parent);
+        mesh.style(this.style, this.pinned);
+        this.patches.set(node, mesh);
+      } else if (!node.parent) joinEdges(mesh.patch, edges);
+      mesh.cover(mask);
     }
   }
 
-  pin(tile?: Tile) {
-    this.old?.dispose();
-    this.old = tile ? new Terrain(tile) : undefined;
-    this.old?.style(this.style);
+  refined() {
+    this.visibleLevel = NaN;
     this.invalidate();
+  }
+
+  setTile(tile: Tile, keep = false, tree = new Quadtree(tile)) {
+    this.cancelNavigation();
+    this.pointer = undefined;
+    this.onInspect(null, 0);
+    for (const mesh of this.patches.values()) mesh.dispose();
+    this.patches.clear();
+    this.tree = tree;
+    this.refined();
+    this.fitWidth = this.span * 0.54 * Math.max(1, this.size.y / this.size.x);
+    if (!keep) this.home();
+    else this.fitted = false;
+  }
+
+  pin(tile?: Tile) {
+    this.cancelNavigation();
+    this.old?.dispose();
+    this.old = undefined;
+    if (tile) {
+      const comparison = new Quadtree(tile);
+      this.old = new Terrain(tile, makePatch(comparison.root, tile), tile, true);
+      this.old.style(this.style);
+    } else if (this.suspended) {
+      const { tree, origin, fitWidth } = this.suspended;
+      this.suspended = undefined;
+      if (this.tile === origin) {
+        const pose = this.localPose(tree.root.tile);
+        this.setTile(tree.root.tile, true, tree);
+        this.restore({ ...pose, fitWidth });
+      }
+    }
+    this.refined();
+  }
+  pinFocus() {
+    const tile = this.focused;
+    if (!this.tree || !tile) return;
+    const pose = this.localPose(tile);
+    this.suspended = { tree: this.tree, origin: tile, fitWidth: this.fitWidth };
+    this.setTile(tile, true);
+    this.restore(pose);
+    this.pin(tile);
+    return tile;
   }
 
   home() {
@@ -114,6 +216,17 @@ export class View {
     this.mode = 'orbit';
     this.yaw = -0.52;
     this.pitch = 0.5;
+    this.cancelNavigation();
+    if (this.span >= 8192 || this.tree?.split) {
+      this.keys.clear();
+      this.mode = 'map';
+      const offset = this.tree!.offset;
+      this.target.set(offset, tile.sea, offset);
+      this.fitWidth = this.span * 0.54 * Math.max(1, this.size.y / this.size.x);
+      this.distance = this.fitWidth / Math.tan((this.fov * Math.PI) / 360);
+      this.invalidate();
+      return;
+    }
     // Fit the projected upper surface and the slab's four lower corners to the viewport.
     const sy = Math.sin(this.yaw),
       cy = Math.cos(this.yaw),
@@ -143,8 +256,9 @@ export class View {
     for (const x of [-edge, edge])
       for (const z of [-edge, edge]) include(x, (tile.low - this.span * 0.025) * this.style.exaggeration, z);
     const y = ((top - bottom) * v) / (2 * cp);
-    this.target.set(-s * 0.5, y, -s * 0.5);
+    this.target.set(0, y, 0);
     this.distance = Math.max((top + bottom) * 0.5, side) - y * sp;
+    this.fitWidth = this.distance * tan;
     this.invalidate();
   }
   pose(): Pose {
@@ -155,6 +269,7 @@ export class View {
       distance: this.distance,
       fov: this.fov,
       focus: this.target.toArray(),
+      fitWidth: this.fitWidth,
     };
   }
   restore(p: Pose) {
@@ -163,6 +278,7 @@ export class View {
     this.yaw = p.yaw;
     this.pitch = p.pitch;
     this.fov = p.fov;
+    if (p.fitWidth && p.fitWidth > 0) this.fitWidth = p.fitWidth;
     this.distance = p.distance;
     this.mode = p.mode;
     this.needsPivot = true;
@@ -182,7 +298,7 @@ export class View {
     const scale = this.style.exaggeration;
     Object.assign(this.style, style);
     this.target.y *= this.style.exaggeration / scale;
-    this.main?.style(this.style, this.pinned);
+    for (const mesh of this.patches.values()) mesh.style(this.style, this.pinned);
     this.old?.style(this.style);
     this.invalidate();
   }
@@ -202,8 +318,9 @@ export class View {
     const aspect = this.size.x / this.size.y;
     this.camera.fov = this.fov;
     this.camera.aspect = aspect;
-    this.camera.near = Math.max(0.1, this.span * 0.00008);
-    this.camera.far = this.span * 24 + 8192;
+    this.camera.near = Math.max(0.1, this.distance * 0.0005);
+    this.camera.far =
+      Math.max(this.span * 24, this.distance * 12, this.span * 2 ** -this.activeLayer * 8) + 8192;
     this.camera.position.copy(this.target).add(this.offset());
     this.camera.up.set(0, 1, 0);
     this.camera.lookAt(this.target);
@@ -215,7 +332,7 @@ export class View {
     this.top.top = r;
     this.top.bottom = -r;
     this.top.far = this.camera.far;
-    this.top.position.set(this.target.x, this.span * 4 + 8192, this.target.z);
+    this.top.position.set(this.target.x, Math.max(this.span * 4, 8192), this.target.z);
     this.top.up.set(0, 0, -1);
     this.top.lookAt(this.target.x, 0, this.target.z);
     this.top.updateProjectionMatrix();
@@ -232,7 +349,8 @@ export class View {
       this.renderer.render(this.old.scene, this.projection);
       this.renderer.setScissor(edge, 0, w - edge, h);
     }
-    if (this.main) this.renderer.render(this.main.scene, this.projection);
+    this.syncPatches();
+    for (const mesh of this.patches.values()) this.renderer.render(mesh.scene, this.projection);
     this.renderer.setScissorTest(false);
     this.onChange();
   }
@@ -246,15 +364,23 @@ export class View {
     return this.pick(this.pointerPosition(e));
   }
   private pick(pos: T.Vector2) {
-    const obj = this.comparing && pos.x < 2 * this.split - 1 ? this.old : this.main;
-    if (!obj) return;
+    const candidates =
+      this.old && this.comparing && pos.x < 2 * this.split - 1 ? [this.old] : this.patches.values();
     this.ray.setFromCamera(pos, this.projection);
     // Undo the display-only vertical exaggeration before intersecting the height mesh.
     this.ray.ray.origin.y /= this.style.exaggeration;
     this.ray.ray.direction.y /= this.style.exaggeration;
     this.ray.ray.direction.normalize();
-    const hit = this.ray.intersectObject(obj.surface, false)[0];
-    if (!hit?.uv) return;
+    let hit: T.Intersection | undefined;
+    let obj: Terrain | undefined;
+    for (const mesh of candidates) {
+      const next = this.ray.intersectObject(mesh.surface, false)[0];
+      if (next && (!hit || next.distance <= hit.distance)) {
+        hit = next;
+        obj = mesh;
+      }
+    }
+    if (!obj || !hit?.uv) return;
     const n = obj.tile.size;
     hit.point.y *= this.style.exaggeration;
     return {
@@ -279,6 +405,7 @@ export class View {
     const scale = (this.distance * 2 * Math.tan((this.fov * Math.PI) / 360)) / this.size.y;
     this.target.x -= (dx * Math.cos(a) + dy * Math.sin(a)) * scale;
     this.target.z -= (dy * Math.cos(a) - dx * Math.sin(a)) * scale;
+    this.navigated();
   }
   private controls() {
     const el = this.canvas;
@@ -323,13 +450,34 @@ export class View {
     };
     el.ondblclick = (e) => {
       const p = this.inspect(e);
-      if (!p) return;
+      if (!this.tree) return;
+      this.cancelNavigation();
+      if (!p) {
+        // Empty space is still navigable in a live world.
+        this.ray.setFromCamera(this.pointerPosition(e), this.projection);
+        const plane = new T.Plane(new T.Vector3(0, 1, 0), -this.tree.root.tile.sea * this.style.exaggeration);
+        const point = this.ray.ray.intersectPlane(plane, new T.Vector3());
+        if (!point) return;
+        const missing = this.tree.missing(this.tile!.x + point.x, this.tile!.z + point.z, this.level);
+        if (missing && !this.pinned) this.onRefine(missing);
+        return;
+      }
       this.fitted = false;
       this.needsPivot = false;
       this.target.copy(p.position);
-      this.mode = 'orbit';
+      if (this.style.water && this.style.mode === 'natural')
+        this.target.y = Math.max(this.target.y, p.tile.fields.water[p.index] * this.style.exaggeration);
+      const { x, z } = this.center;
+      const parent = this.tree.at(x, z, this.level);
+      const fitted = this.fitWidth / Math.tan((this.fov * Math.PI) / 360);
+      const width = parent?.width ?? this.span;
+      this.distance = Math.max(1, Math.min(this.distance, (fitted * width) / this.tree.root.width) * 0.5);
+      if (parent && !this.pinned && parent.tile.spacing > 1) {
+        const quadrant = parent.quadrantAt(x, z);
+        if (!parent.children.has(quadrant) && this.tree.at(x, z, this.level) === parent)
+          this.onRefine({ parent, quadrant });
+      }
       this.pitch = Math.max(0.18, this.pitch);
-      this.distance *= 0.55;
       this.invalidate();
     };
     el.addEventListener(
@@ -343,7 +491,9 @@ export class View {
           this.onSpeed(this.speed);
         } else {
           this.anchorOrbit();
-          this.distance = T.MathUtils.clamp(this.distance * factor, 1, this.span * 6);
+          this.distance = T.MathUtils.clamp(this.distance * factor, 1, 600000);
+          if (factor > 1) this.navigated();
+          else this.cancelNavigation();
         }
         this.invalidate();
       },
@@ -370,8 +520,10 @@ export class View {
       dir.y += axis('KeyE', 'KeyQ');
       if (dir.lengthSq() > 0) {
         const boost = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
-        const step = this.span * flight.spansPerSecond * dt * this.speed * (boost ? flight.boost : 1);
+        const width = this.span / 2 ** this.level;
+        const step = width * flight.spansPerSecond * dt * this.speed * (boost ? flight.boost : 1);
         this.target.addScaledVector(dir.normalize(), step);
+        this.navigated();
         this.fitted = false;
         this.needsPivot = true;
         this.dirty = true;

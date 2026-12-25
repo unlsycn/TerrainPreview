@@ -1,5 +1,6 @@
 // Colors here and in FTF's diagnostic palettes are display encoded.
 export const vertex = /* glsl */ `
+attribute float waterLevel;
 uniform sampler2D heights;
 uniform float n, stepSize, exaggeration;
 uniform vec3 sun;
@@ -17,19 +18,20 @@ void main() {
   norm = normalize(normal / vec3(1.,exaggeration,1.));
   point = position;
   vec2 ij = uv*n-.5;
-  float level = texture2D(heights,uv).g;
+  float level = waterLevel;
   depth = level - position.y;
   if (water) point.y = level;
   // The horizon towards the sun, evaluated at grid vertices in world units.
   light=1.;
   if (shadowed) {
     float horizon=-1.;
+    float receiver=water ? level : heightAt(ij);
     vec2 dir=normalize(sun.xz);
     float dist=1.;
     for(int i=0;i<35;i++){
       vec2 q=ij+dir*dist;
       if(any(lessThan(q,vec2(0.)))||any(greaterThanEqual(q,vec2(n))))break;
-      float angle=(heightAt(q)-point.y)*exaggeration/(stepSize*dist);
+      float angle=(heightAt(q)-receiver)*exaggeration/(stepSize*dist);
       horizon=max(horizon,angle-.65/dist);
       dist=dist*1.115+1.;
     }

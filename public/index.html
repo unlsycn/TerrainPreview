@@ -115,12 +115,12 @@
               </div>
               <div class="inputrow">
                 <label>
-                  <span data-en="Resolution">分辨率</span>
-                  <select id="size"></select>
+                  <span data-en="Width">范围</span>
+                  <select id="extent"></select>
                 </label>
                 <label>
-                  <span data-en="Grid step">间距</span>
-                  <input id="spacing" type="number" min="1" max="256" value="8" required />
+                  <span data-en="Grid step">精度</span>
+                  <select id="spacing"></select>
                 </label>
               </div>
               <button class="action" id="generate" type="submit"></button>
@@ -164,6 +164,10 @@
             <i data-icon="split"></i>
             <span id="compareName"></span>
           </button>
+          <button id="lock" hidden aria-pressed="false" title="锁定采样" data-title="Lock sampling">
+            <i data-icon="lock"></i>
+            <span data-en="Lock sampling">锁定采样</span>
+          </button>
           <button class="icon" id="reset" title="重置视角 · R" data-title="Reset camera · R">
             <i data-icon="reset"></i>
           </button>
@@ -180,6 +184,7 @@
           <b>‹ ›</b>
           <span>B</span>
         </div>
+        <div id="lod" role="status" hidden></div>
         <div id="legend"></div>
         <div id="hint"></div>
         <div id="info" hidden></div>
