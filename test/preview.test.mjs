@@ -85,3 +85,26 @@ test('old flight scenes keep their perspective pose', async () => {
   const restored = await unpack(pack({ tile, view, style: defaults, split: 0.5 }));
   assert.deepEqual(restored.view, { ...view, mode: 'orbit' });
 });
+
+test('a scene restores cached grids and navigation offline, including a wider neighbor', async () => {
+  const { Quadtree } = await import('../build/web/lod.js');
+  const tile = await sample('precise');
+  const tree = new Quadtree(tile);
+  const target = tree.missing(tile.x + 256, tile.z, -1);
+  // Use a real compressed snapshot and change only its grid header.
+  const { gzipSync, gunzipSync } = await import('node:zlib');
+  const raw = gunzipSync(await tile.bytes.arrayBuffer());
+  raw.writeInt32BE(target.region.x, 12);
+  raw.writeInt32BE(target.region.spacing, 24);
+  const second = await decode(new Blob([gzipSync(raw)]));
+  tree.insert(target, second);
+  const view = { focus: [256, 10, 0], distance: 450, yaw: 0, pitch: 0.5, mode: 'map', fov: 48, fitWidth: 72 };
+  const file = pack({ tile, view, extra: tree.save(), style: defaults, split: 0.5, locked: true });
+  const scene = await unpack(file);
+  assert.equal(scene.locked, true);
+  assert.deepEqual(scene.view, view);
+  const restored = Quadtree.restore(scene.tile, scene.extra);
+  assert.equal(restored.at(tile.x + 256, tile.z, -1).tile.x, second.x);
+  assert.equal(restored.count, 2);
+  await assert.rejects(unpack(file.slice(0, file.size - 10)));
+});
